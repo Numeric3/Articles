@@ -7,8 +7,8 @@
 | **Author** | Numeric1 (Kalilou Sagnon) |
 | **Audited build** | AutoIt 3.3.18.0 (latest stable, released 7 September 2025), x86 and x64, Windows 10.0.19045 |
 | **Reference files** | `Array.au3` (lines 398-480), `SQLite.au3` (lines 5, 31-32, 764, 783, 1024-1031), `AutoIt.chm` -> `_ArrayDelete.htm` |
-| **Companion scripts** | `Report_ArrayDelete.au3`, `Verify_ExtraCases.au3`, `Probe_OfficialBugs.au3`, `ArrayDeleteEx.au3`, `Measure_SQLiteImpact.au3` |
-| **Result** | 4 confirmed bugs, 1 misleading help example, 0 measured impact on `SQLite.au3` |
+| **Companion scripts** | `Report_ArrayDelete.au3`, `Verify_ExtraCases.au3`, `Probe_OfficialBugs.au3`, `ArrayDeleteEx.au3`, `Measure_SQLiteImpact.au3`, `Verify_BitmaskPath.au3`, `Bench_Hybrid.au3`, `BitmaskStudy/` |
+| **Result** | 4 confirmed bugs, 1 misleading help example, 0 measured impact on `SQLite.au3`; hybrid flag/bitmask replacement verified x86 + x64 |
 
 *Notation: `<U+FAB1>` in console output denotes the single character `ChrW(0xFAB1)`. It is written in ASCII here because some forums and editors replace the Private Use Area glyph with an unrelated character.*
 
@@ -217,12 +217,33 @@ One extra check, to avoid a false positive: `If $iElement > 0` at line 1030 is *
 
 ## The fix: `_ArrayDeleteEx`
 
-The repair fits one idea: **never write into the data**. Keep a parallel flag array; marking the same row twice is idempotent, and no user value can ever be confused with a marker. `_ArrayDeleteEx(ByRef $aArray, $vRange)` is a complete replacement: 1D and 2D, both documented `$vRange` forms, the same `@error` contract 1..5, and the documented array form where `[0]` is the count.
+The repair fits one idea: **never write into the data**. Keep a parallel mark structure; marking the same row twice is idempotent, and no user value can ever be confused with a marker. `_ArrayDeleteEx(ByRef $aArray, $vRange)` is a complete replacement: 1D and 2D, both documented `$vRange` forms, the same `@error` contract 1..5, and the documented array form where `[0]` is the count.
 
-The core of `ArrayDeleteEx.au3`:
+The first published version used one flag per row. Following Nine's bitmask suggestion and the feasibility study below, the final version keeps that flag path for arrays up to 2,000,000 rows and switches to a `DllStruct` uint32 bitmask above that size. Both paths sit behind one dispatcher:
 
 ```autoit
+Global Const $ARRAYDELETEEX_BITMASK_ABOVE = 2000000
+
 Func _ArrayDeleteEx(ByRef $aArray, $vRange)
+    If Not IsArray($aArray) Then Return SetError(1, 0, -1)
+    If UBound($aArray, 0) > 2 Then Return SetError(2, 0, -1)
+    Local $iResult, $iError
+    If UBound($aArray) > $ARRAYDELETEEX_BITMASK_ABOVE Then
+        $iResult = __ArrayDeleteEx_Bitmask($aArray, $vRange)
+    Else
+        $iResult = __ArrayDeleteEx_Flag($aArray, $vRange)
+    EndIf
+    $iError = @error
+    Return SetError($iError, 0, $iResult)
+EndFunc
+```
+
+One subtlety, caught by self-test cases 7-12: `Return Helper()` resets `@error` to 0 because the outer return is a new function return. The dispatcher therefore stores the helper result, captures `@error` immediately, and re-emits it with `SetError`. The helper is also reachable directly (`__ArrayDeleteEx_Flag` / `__ArrayDeleteEx_Bitmask`) for exhaustive differential testing without allocating a 2,000,001-row array.
+
+The flag helper (used for `UBound($aArray) <= 2000000`) is the original implementation:
+
+```autoit
+Func __ArrayDeleteEx_Flag(ByRef $aArray, $vRange)
     If Not IsArray($aArray) Then Return SetError(1, 0, -1)
     Local $iDims = UBound($aArray, 0)
     If $iDims > 2 Then Return SetError(2, 0, -1)
@@ -284,8 +305,10 @@ Func _ArrayDeleteEx(ByRef $aArray, $vRange)
         ReDim $aArray[$iKept][$iCols]
     EndIf
     Return $iKept
-EndFunc   ;==>_ArrayDeleteEx
+EndFunc   ;==>__ArrayDeleteEx_Flag
 ```
+
+The bitmask helper uses `uint` words in a `DllStruct`, marks a range with boundary masks and whole-word writes, and compacts with one cached word per 32 rows; the full code is in `ArrayDeleteEx.au3` and its design is analysed in the feasibility study below.
 
 Self-test output, x86 and x64 (`Au3Check -d`: 0 error, 0 warning; exit `0`):
 
@@ -302,24 +325,123 @@ case 9: n=-1 @error=4
 case 10: n=5 @error=0 -> 10,12,13,14,15
 case 11: n=-1 @error=4
 case 12: n=-1 @error=5
+mask 1: n=5 -> 10,12,13,14,15
+mask 2: n=3 -> a,1	<U+FAB1>,2	d,4
+mask 3: n=61 first=0 last=62 at31=33
+mask 4: n=59 at30=41,r41 last=69
+mask 5: n=0 UBound=0
+mask 6: n=5 @error=0 -> 10,12,13,14,15
+mask 7: n=0 @error=0 UBound=0
+mask 8: n=-1 @error=1
+mask 9: n=-1 @error=2
+mask 10: n=-1 @error=3
+mask 11: n=-1 @error=4
+mask 12: n=-1 @error=5
+mask 13: n=2000000 @error=0 UBound=2000000 first=11 last=77
 PASS
 ```
 
-`10,12,13,14,15` despite `"1;1"` in both input forms. `1,<U+FAB1>,4` and `a,1 / <U+FAB1>,2 / d,4` with only the intended row removed. Two deliberate differences from the official UDF: a reversed range returns `@error = 5` instead of deleting index 0, and an unsorted out-of-bounds index returns `@error = 5` instead of crashing. Numeric strings are also accepted in the array form (e.g. from `StringSplit`).
+`10,12,13,14,15` despite `"1;1"` in both input forms. `1,<U+FAB1>,4` and `a,1 / <U+FAB1>,2 / d,4` with only the intended row removed. Direct bitmask cases cover duplicates, 1D/2D, the 65-row boundary across bits 31/32/63/64, deletion of all rows, a zero-length array, and all five error codes. `mask 13` calls the public function on `2,000,001` rows and confirms the threshold dispatch (result `2,000,000`, first `11`, last `77`). Two deliberate differences from the official UDF: a reversed range returns `@error = 5` instead of deleting index 0, and an unsorted out-of-bounds index returns `@error = 5` instead of crashing. Numeric strings are also accepted in the array form (e.g. from `StringSplit`).
+
+---
+
+## Follow-up: Nine's bitmask idea, tested
+
+After publication, Nine (MVP) suggested replacing the flag array, for very large arrays such as 10 million rows, with a bitmask in a `DllStruct`. We studied that suggestion before touching the published code. All study scripts are in `BitmaskStudy/`; every number below comes from them or from `Bench_Hybrid.au3`.
+
+### Memory: the concern is real
+
+`PrivateUsage` measured directly with `_WinAPI_GetProcessMemoryInfo` at 10,000,000 rows (`BitmaskStudy/Probe_Memory_10M.au3`):
+
+| Structure | x86 | x64 |
+|---|---:|---:|
+| Flag array, empty | 38.2 MB | 76.4 MB |
+| Flag array, 1,000,000 marks | 61.8 MB | 109.1 MB |
+| Flag array, all rows marked | 276.4 MB | 402.5 MB |
+| **`DllStruct` uint32 bitmask** | **1.2 MB** | **1.2 MB** |
+| AutoIt array of 312,500 uint32 words | 8.9 MB | 12.7 MB |
+| `DllStruct` of 10,000,000 bytes | 9.6 MB | 9.6 MB |
+
+The bitmask needs `ceil(10,000,000 / 32) * 4 = 1,250,000` bytes. That is **32x to 231x less memory than flags on x86** and **64x to 337x less on x64**, depending on how many rows are marked. The reason is visible at 1,000,000 rows (`BitmaskStudy/Probe_Memory_1M.au3`): an empty flag array already costs 3,912 KB (x86) / 7,828 KB (x64), and every assigned element adds a heap variant, raising an all-marked array to 28,200 KB / 41,812 KB. The bitmask costs 144 KB / 136 KB at 1,000,000 rows.
+
+### Correctness: bit-level traps verified before coding
+
+`BitmaskStudy/Probe_BitSemantics.au3` produced the same output on x86 and x64:
+
+| Expression | Result |
+|---|---|
+| `BitShift(1, 31)` | `0` |
+| `BitShift(1, -31)` | `-2147483648` (Int32) |
+| `2^31` | `2147483648` (Int64) |
+| `BitAND(2^31, 2^31)` | `-2147483648` (Int32) |
+| `DllStruct` uint word read back | `4294967295` (Int64) |
+| `4294967295 = -1` | `False` |
+| `4294967295 = 4294967295` | `True` |
+| All 32 single-bit masks tested against zero, all-ones, and themselves | 0 failures |
+
+Consequences implemented in the bitmask helper: build masks with `BitShift(1, -$b)`; test bits with `BitAND(...) <> 0`; recognise a full word with `= 4294967295`; and add 1 to the word index because `DllStruct` elements are 1-based. The helper marks a range in whole words (boundary masks plus `-1` for middle words) and compacts with one cached word per 32 rows, skipping zero words and full words.
+
+`Verify_BitmaskPath.au3` compares the production `__ArrayDeleteEx_Bitmask` against `__ArrayDeleteEx_Flag`:
+
+| Test | Volume | x86 | x64 |
+|---|---:|---:|---:|
+| Exhaustive range masks, every `(from, to)` pair over 9 sizes from 1 to 130 rows, checking set bits and zero padding | 16,345 checks | 0 failures | 0 failures |
+| Differential cases: 1D/2D, both range forms, duplicates, overlaps, numeric strings, `ChrW(0xFAB1)`, bit boundaries, error codes 3/4/5 | 701 cases | 0 failures | 0 failures |
+| Result | | `PASS`, exit 0 | `PASS`, exit 0 |
+
+`ArrayDeleteEx.au3` now has `#include-once` and runs its self-test only when executed directly (`@ScriptName` check), so it can be included by tests and user scripts safely. The self-test's `mask 13` exercises the public threshold dispatch on 2,000,001 rows.
+
+### Speed: the naive bitmask loses, the optimized one depends on the pattern
+
+A naive bitmask calling `DllStructGetData`/`SetData` for every row was about 2x slower than flags (compaction-only benchmark: 6.4-11.5 s versus 2.2-7.1 s for flags, depending on architecture and pattern), confirming the first intuition. Two optimizations change the picture: whole-word range marking and a cached word per 32 rows during compaction.
+
+One million rows, median of 3 fresh processes (`BitmaskStudy/Bench_One.au3`; totals include marking, compaction, and final `ReDim`):
+
+| Pattern | Flags x86 | Bitmask x86 | Ratio | Flags x64 | Bitmask x64 | Ratio |
+|---|---:|---:|---:|---:|---:|---:|
+| Step 10, 100,000 indices | 4,199.5 ms | 5,959.1 ms | 1.42x slower | 4,337.0 ms | 5,836.0 ms | 1.35x slower |
+| Contiguous range 250,000-749,999 | 2,544.8 ms | 904.5 ms | **2.81x faster** | 2,628.2 ms | 750.2 ms | **3.50x faster** |
+| 100,000 unsorted scattered indices | 4,479.1 ms | 6,319.4 ms | 1.41x slower | 4,396.9 ms | 5,647.6 ms | 1.28x slower |
+
+Marking a contiguous 500,000-row range took 39.0 ms (x86) / 34.9 ms (x64) with bulk masks versus 497.3 ms / 454.3 ms for flags (`BitmaskStudy/Bench_Marking.au3`). At 5,000,000 rows (`BitmaskStudy/Bench_Scale.au3`, single fresh runs), the contiguous half-array range was **3.22x faster on x86** (4.67 s versus 15.05 s) and **3.48x faster on x64** (4.21 s versus 14.62 s). Sparse index lists remained slower: 1.41x on x86 and 2.2-2.5x on x64 at 5,000,000 rows. On 300,000 x 4 2D arrays (`BitmaskStudy/Bench_2D_One.au3`), the bitmask showed no speed win (about 1.2x slower on x86 step-10; about 1.5-1.9x slower on x64); its benefit there is memory only.
+
+Whole-function production check with `Bench_Hybrid.au3` (one fresh process per cell, including range validation and compaction, all kept counts matched):
+
+| Pattern | Flags x86 | Bitmask x86 | Flags x64 | Bitmask x64 |
+|---|---:|---:|---:|---:|
+| Step 10, 100,000 indices | 4,690.0 ms | 5,705.4 ms | 4,531.0 ms | 5,545.4 ms |
+| Contiguous middle half | 2,595.8 ms | 639.6 ms | 2,587.0 ms | 635.0 ms |
+| 100,000 unsorted scattered indices | 4,784.2 ms | 5,669.1 ms | 4,762.7 ms | 5,361.0 ms |
+
+This is a single-run sanity check, not the 3-run medians above; its purpose is to confirm the shipped helpers behave like the study prototypes. The direction is identical: bitmask wins clearly on ranges and loses modestly on index lists once validation overhead is included.
+
+### Verdict and threshold
+
+Nine's idea is feasible and worth shipping, with two conditions: optimize marking/compaction and keep the flag path for ordinary arrays. The published file therefore dispatches at `UBound($aArray) > 2000000`:
+
+| Array rows | Path | Reason |
+|---|---|---|
+| `<= 2,000,000` | Flag array | Faster for index lists; worst-case marker memory remains bounded (extrapolated from 1 M measurements: about 56 MB x86 / 84 MB x64 if every row is marked). |
+| `> 2,000,000` | `DllStruct` uint32 bitmask | 1.25 MB at 10 M rows; clearly faster on ranges; sparse index lists pay a speed premium, especially on x64, in exchange for bounded memory. |
+
+The threshold is a policy choice, not a correctness limit; both paths implement the same `@error` contract and passed the differential suite. Full timing at 10,000,000 rows was not run on this 3.7 GB machine; memory at 10 M was measured directly, while timings at 10 M are extrapolated from the 1 M and 5 M runs. 2D arrays above the threshold also take the bitmask path and get the memory saving without a speed gain on the tested patterns.
 
 ---
 
 ## Verification ledger
 
-Every number and every line of output in this article comes from one of the five companion scripts. All five are pure ASCII, English comments and English console output, `Opt('MustDeclareVars', 1)`, standard includes only.
+Every number and every line of output in this article comes from the companion scripts. All are pure ASCII, English comments and English console output, `Opt('MustDeclareVars', 1)`, standard includes only.
 
 | Script | Au3Check `-d` | x86 | x64 | Role |
 |---|---|---|---|---|
 | `Report_ArrayDelete.au3` | 0 error, 0 warning | exit `2` (2 bugs) | exit `2` (2 bugs) | Minimal reproduction |
 | `Verify_ExtraCases.au3` | 0 error, 0 warning | `PASS`, exit `0` | `PASS`, exit `0` | Array form, unsorted range, 2D, help example |
 | `Probe_OfficialBugs.au3` | 0 error, 0 warning | pass 3 confirmed; pass 4 blocking dialog | same | Bugs 3 and 4 |
-| `ArrayDeleteEx.au3` | 0 error, 0 warning | `PASS`, exit `0` | `PASS`, exit `0` | Complete replacement + 12-case self-test |
+| `ArrayDeleteEx.au3` | 0 error, 0 warning | `PASS`, exit `0` | `PASS`, exit `0` | Complete hybrid replacement + 25-case self-test |
 | `Measure_SQLiteImpact.au3` | 0 error, 0 warning | `PASS`, exit `0` | `PASS`, exit `0` | Impact measurement on `SQLite.au3` |
+| `Verify_BitmaskPath.au3` | 0 error, 0 warning | `PASS`, exit `0` | `PASS`, exit `0` | Differential + exhaustive bitmask-path tests |
+| `Bench_Hybrid.au3` | 0 error, 0 warning | runs recorded, exit `0` | runs recorded, exit `0` | Whole-function timing of both production paths |
+| `BitmaskStudy/*.au3` (10 scripts) | 0 error, 0 warning each | executed, results in follow-up | executed, results in follow-up | Memory, semantics, marking, compaction, 1 M/5 M/2D benchmarks |
 
 ### Functions and sources verified
 
@@ -344,6 +466,10 @@ Every number and every line of output in this article comes from one of the five
 - `_ArrayDeleteEx` matches the documented contract of `_ArrayDelete`, including the array form where `[0]` is a count (so the official example `[3,5,11,13]` deletes rows 5, 11, and 13, not row 3). It is an independent replacement, not a patch applied to the installed `Array.au3`.
 - No official include was modified. `IncludeX` is byte-identical to the installed AutoIt 3.3.18 includes; fixes for `WinAPIMem.au3` and `WinAPISys.au3` live in a separate submission package, while `_ArrayDelete` is documented here by reproduction only.
 - Real SQLite handle testing ran on **x86 only** (`sqlite3.dll` 3.42.0); x64 lacks `sqlite3_x64.dll` on this machine, so section 1 of `Measure_SQLiteImpact.au3` is skipped there. The analysis of the four bugs does not depend on the DLL architecture.
+- The bitmask study ran on the same 3.7 GB machine with variable free memory. The 1 M totals are medians of 3 fresh processes; 5 M totals are single runs (with the x64 sparse bitmask repeated: 52.1 s and 58.6 s). The integrated `Bench_Hybrid.au3` table is single-run sanity data.
+- **Full 10,000,000-row deletion was not timed.** Memory at 10 M was measured directly; timings at 10 M are extrapolated from 1 M and 5 M. The bitmask threshold of 2,000,000 rows is a policy choice that can be changed without touching either algorithm.
+- For arrays above the threshold, sparse index lists are slower than flags (about 1.3-1.4x at 1 M; 2.2-2.5x on x64 at 5 M), and 2D bitmask benchmarking showed a memory win without a speed win. Range deletions are the bitmask's clear speed case.
+- The optimized bitmask was also compared with `int` instead of `uint` words: no meaningful speed difference beyond run noise. `uint` was kept for clarity.
 - Other builds of AutoIt and other Windows versions were not tested.
 
 ---

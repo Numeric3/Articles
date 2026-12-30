@@ -11,7 +11,7 @@ published without being executed first.
 
 | # | Article | Companion folder | Status |
 |---|---|---|---|
-| 01 | [The Ghost of U+FAB1: Two Real Bugs in AutoIt's `_ArrayDelete`](T01_ArrayDelete/Article_01_ArrayDelete.md) | [`T01_ArrayDelete/`](T01_ArrayDelete/) | Published |
+| 01 | [The Ghost of U+FAB1: Four Real Bugs in AutoIt's `_ArrayDelete`](T01_ArrayDelete/Article_01_ArrayDelete.md) | [`T01_ArrayDelete/`](T01_ArrayDelete/) | Published |
 | 02 | Keyboard Blocked Until Reboot: An Audit of `WinAPISys.au3` | - | Planned |
 | 03 | An Allocation Failure That Kills Your App: An Audit of `WinAPIMem.au3` | - | Planned |
 

@@ -30,9 +30,12 @@ Func _ArrayDeleteEx(ByRef $aArray, $vRange)
 	;--- Expand $vRange into the flag array ------------------------------------
 	If IsArray($vRange) Then
 		If UBound($vRange, 0) <> 1 Or UBound($vRange) < 2 Then Return SetError(4, 0, -1)
+		If $vRange[0] < 0 Or $vRange[0] > UBound($vRange) - 1 Then Return SetError(4, 0, -1)
 		Local $vIdx
 		For $k = 1 To $vRange[0]
 			$vIdx = $vRange[$k]
+			; accept numeric strings, e.g. from StringSplit
+			If IsString($vIdx) And StringRegExp(StringStripWS($vIdx, 3), '^\d+$') Then $vIdx = Number($vIdx)
 			If Not IsNumber($vIdx) Or Int($vIdx) <> $vIdx Then Return SetError(3, 0, -1)
 			If $vIdx < 0 Or $vIdx > $iLast Then Return SetError(5, 0, -1)
 			$aMark[$vIdx] = 1
@@ -139,6 +142,29 @@ $n = _ArrayDeleteEx($a8, $a8)
 $iErr = @error
 ConsoleWrite('case 9: n=' & $n & ' @error=' & $iErr & @CRLF)
 If $n <> -1 Or $iErr <> 4 Then $bPassed = False
+
+; Numeric strings in the index array (e.g. from StringSplit)
+Local $a10[6] = [10, 11, 12, 13, 14, 15]
+Local $aStrIdx[3] = [2, '1', '1']
+$n = _ArrayDeleteEx($a10, $aStrIdx)
+$iErr = @error
+ConsoleWrite('case 10: n=' & $n & ' @error=' & $iErr & ' -> ' & _ArrayToString($a10, ',') & @CRLF)
+If $n <> 5 Or $iErr <> 0 Or _ArrayToString($a10, ',') <> '10,12,13,14,15' Then $bPassed = False
+
+; Bogus count [0] in the index array
+Local $a11[4] = [1, 2, 3, 4]
+Local $aBadCnt[3] = [9, 1, 2]
+$n = _ArrayDeleteEx($a11, $aBadCnt)
+$iErr = @error
+ConsoleWrite('case 11: n=' & $n & ' @error=' & $iErr & @CRLF)
+If $n <> -1 Or $iErr <> 4 Then $bPassed = False
+
+; Reversed range is refused cleanly (official silently deletes index 0)
+Local $a12[6] = [10, 11, 12, 13, 14, 15]
+$n = _ArrayDeleteEx($a12, '5-3')
+$iErr = @error
+ConsoleWrite('case 12: n=' & $n & ' @error=' & $iErr & @CRLF)
+If $n <> -1 Or $iErr <> 5 Then $bPassed = False
 
 ConsoleWrite(($bPassed ? 'PASS' : 'FAIL') & @CRLF)
 Exit ($bPassed ? 0 : 1)

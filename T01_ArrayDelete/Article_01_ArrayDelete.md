@@ -1,14 +1,16 @@
-# The Ghost of U+FAB1: Two Real Bugs in AutoIt's `_ArrayDelete`
+# The Ghost of U+FAB1: Four Real Bugs in AutoIt's `_ArrayDelete`
 
 *Article 1 of the "Audit of Official Includes" series*
 
 | | |
 |---|---|
 | **Author** | Numeric1 (Kalilou Sagnon) |
-| **Audited build** | AutoIt 3.3.18.0, x86 and x64, Windows 10.0.19045 |
+| **Audited build** | AutoIt 3.3.18.0 (latest stable, released 7 September 2025), x86 and x64, Windows 10.0.19045 |
 | **Reference files** | `Array.au3` (lines 398-480), `SQLite.au3` (lines 5, 31-32, 764, 783, 1024-1031), `AutoIt.chm` -> `_ArrayDelete.htm` |
-| **Companion scripts** | `Report_ArrayDelete.au3`, `Verify_ExtraCases.au3`, `ArrayDeleteEx.au3`, `Measure_SQLiteImpact.au3` |
-| **Result** | 2 confirmed bugs, 1 documentation/example contradiction, 0 measured impact on `SQLite.au3` |
+| **Companion scripts** | `Report_ArrayDelete.au3`, `Verify_ExtraCases.au3`, `Probe_OfficialBugs.au3`, `ArrayDeleteEx.au3`, `Measure_SQLiteImpact.au3` |
+| **Result** | 4 confirmed bugs, 1 misleading help example, 0 measured impact on `SQLite.au3` |
+
+*Notation: `<U+FAB1>` in console output denotes the single character `ChrW(0xFAB1)`. It is written in ASCII here because some forums and editors replace the Private Use Area glyph with an unrelated character.*
 
 ---
 
@@ -62,12 +64,12 @@ Real output, identical on x86 and x64 (`Au3Check -d`: 0 error, 0 warning; exit c
 
 ```text
 BUG 1: _ArrayDelete($aValues, "1;1") returns 4 instead of 5 -> 10,12,13,14
-BUG 2: data value ChrW(0xFAB1) at index 1 was removed too -> 1,4,缾
+BUG 2: data value ChrW(0xFAB1) at index 1 was removed too -> 1,4,<U+FAB1>
 
 bugs confirmed: 2 (/2)
 ```
 
-We asked to delete **index 1 once**. Two elements disappeared: `11` *and* `12`. In the second case we targeted the value `3` - and instead lost the odd glyph `缾`, while `3` survived, pushed to the tail.
+In the first case we asked to delete **index 1 once** (`11`). The value `12` survived - but **`15` was lost**, because the array was cut one element too short. In the second case we asked to remove the value `3`: `3` was removed, our real data `<U+FAB1>` at index 1 was removed too, and the `<U+FAB1>` still visible at the end is the **sentinel left in slot 2** by the overly short `ReDim`.
 
 ---
 
@@ -105,41 +107,69 @@ This is not specific to the range-string form. Verified in `Verify_ExtraCases.au
 
 `U+FAB1` lies in the Unicode *Private Use Area*. It is a perfectly legal character: a form field, an imported file, or arbitrary user text can contain it. Yet the function does not distinguish **"I put the marker here"** from **"this value happens to be U+FAB1"**: it tests equality with `==` (lines 444 and 462).
 
-On `[1, U+FAB1, 3, 4]`, deleting index 2 (`3`):
-- index 2 is marked,
-- compaction skips index 1 (real data `U+FAB1`) **and** index 2 (the marker),
-- it keeps `1` and `4`, then `ReDim` to `4 - 1 = 3` -> `[1, 4, U+FAB1]`.
+On `[1, <U+FAB1>, 3, 4]`, deleting index 2 (`3`):
+- index 2 is marked by writing `ChrW(0xFAB1)` into slot 2,
+- compaction skips index 1 (real data `<U+FAB1>`) **and** index 2 (the marker),
+- it keeps `1` and `4` at slots 0 and 1, then `ReDim` to `4 - 1 = 3` -> `[1, 4, <U+FAB1>]`.
 
-The `3` is gone, `U+FAB1` has moved to the tail, the size is right. **No error, no warning.**
+The `3` is gone, our real `<U+FAB1>` is gone, and the `<U+FAB1>` visible at index 2 is the **sentinel left over** from the marked slot. The size is right. **No error, no warning.**
 
-Nor is 1D the only victim: in 2D, the marker is written to **column 0** (line 458, tested at line 462). Verified on `[["a",1], [U+FAB1,2], ["c",3], ["d",4]]` while deleting index 2:
+Nor is 1D the only victim: in 2D, the marker is written to **column 0** (line 458, tested at line 462). Verified on `[["a",1], [<U+FAB1>,2], ["c",3], ["d",4]]` while deleting index 2:
 
 ```text
-ret=3 @error=0 -> a,1	d,4	缾,3
+ret=3 @error=0 -> a,1	d,4	<U+FAB1>,3
 ```
 
-Row `["c",3]` vanished; the `U+FAB1` row was displaced to the end. Any 2D table whose first column holds arbitrary strings is exposed.
+Row `["c",3]` vanished; the `<U+FAB1>` sentinel was left in the trailing row. Any 2D table whose first column holds arbitrary strings is exposed.
 
 The general lesson outlives AutoIt: **a sentinel drawn from the space of possible values is never a sentinel.** It is the same reflex that forbids `0xFFFFFFFF` as an "impossible" 32-bit register value, or `""` as an "absent" text field.
 
 ---
 
-## A third surprise, in the official example
+## Bugs 3 and 4 - range expansion and bounds check
 
-The help states that the 1D-array form uses "a count in the [0] element", and the implementation follows that rule (lines 402-432). But the example on the very same help page writes:
+Two more flaws follow directly from reading lines **414-433**, and both were confirmed by execution (`Probe_OfficialBugs.au3`).
+
+### Bug 3 - A reversed range silently deletes index 0
+
+At line **418**, `If Number($aSplit_2[2]) >= Number($aSplit_2[1])` skips a reversed range such as `'5-3'`. `$vRange` stays `''`; line **427** turns it into `[""]`; line **431** converts `Number('')` to `0`. The bounds check at line **433** passes, and **index 0 is deleted with `@error = 0`**:
+
+```text
+reversed 5-3: ret=5 @error=0 -> 11,12,13,14,15
+```
+
+A simple typo in the order of two bounds erases the first row without any warning.
+
+### Bug 4 - Unsorted indices bypass the bounds check and crash
+
+Line **433** checks only `$vRange[1]` (first entry) and `$vRange[$vRange[0]]` (last entry). On a 5-element array, `'7;2'` passes: `7 < 0` is false, `2 > 4` is false. Line **440** then writes `$aArray[7] = ChrW(0xFAB1)` out of bounds and AutoIt shows a **blocking runtime error** instead of `@error = 5`:
+
+```text
+"Array.au3" (440) : ==> Array variable has incorrect number of subscripts
+or subscript dimension range exceeded.:
+$aArray[$vRange[$i]] = ChrW(0xFAB1)
+```
+
+Run `Probe_OfficialBugs.au3 4` only under a watchdog: it blocks on the AutoIt error dialog.
+
+---
+
+## A misleading help example
+
+The help states that the 1D-array form uses "a count in the [0] element", and the implementation follows that rule (lines 402-432). The example on the very same help page is therefore **correct but easy to misread**:
 
 ```autoit
 Local $aDel[4] = [3, 5, 11, 13]
 _ArrayDelete($aArray, $aDel)
 ```
 
-A reader naturally assumes rows `3`, `5`, `11`, and `13` will be deleted. In fact `[0] = 3` means **"3 deletions"**, and the rows actually removed are `5`, `11`, and `13`. Measured on `[0..24]`:
+`[0] = 3` means **"3 deletions"**, not a row index: the rows actually removed are `5`, `11`, and `13`. Measured on `[0..24]`:
 
 ```text
 ret=22 @error=0 -> 0,1,2,3,4,6,7,8,9,10,12,14,15,16,17,18,19,20,21,22,23,24
 ```
 
-Row `3` is still there. The documentation and its own example tell different stories.
+Row `3` is still there.
 
 ---
 
@@ -159,7 +189,7 @@ It is called from `_SQLite_Close` (line 764) for `$__g_ahDBs_SQLite`, and at lin
 | Flaw in `_ArrayDelete` | Why `SQLite.au3` is immune |
 |---|---|
 | Duplicate indices | `$vRange` is a **single scalar integer** returned by `_ArraySearch`, never a string or array. `$vRange[0]` is always `1`. |
-| `U+FAB1` sentinel collision | The function writes the **string** `"缾"` and compares with `==`. A numeric handle (`0x01117E48`) can never equal that string. |
+| `U+FAB1` sentinel collision | The function writes the **string** `<U+FAB1>` and compares with `==`. A numeric handle (`0x01117E48`) can never equal that string. |
 
 Measured with `Measure_SQLiteImpact.au3` against a reference model:
 
@@ -173,7 +203,7 @@ identical to model: True
 remaining: 10 / model: 10
 identical to model: True
 === 3. Artificial U+FAB1 collision ===
-before=4 after=3 -> 268435456,805306368,缾
+before=4 after=3 -> 268435456,805306368,<U+FAB1>
 PASS
 ```
 
@@ -203,9 +233,12 @@ Func _ArrayDeleteEx(ByRef $aArray, $vRange)
     ;--- Expand $vRange into the flag array ------------------------------------
     If IsArray($vRange) Then
         If UBound($vRange, 0) <> 1 Or UBound($vRange) < 2 Then Return SetError(4, 0, -1)
+        If $vRange[0] < 0 Or $vRange[0] > UBound($vRange) - 1 Then Return SetError(4, 0, -1)
         Local $vIdx
         For $k = 1 To $vRange[0]
             $vIdx = $vRange[$k]
+            ; accept numeric strings, e.g. from StringSplit
+            If IsString($vIdx) And StringRegExp(StringStripWS($vIdx, 3), '^\d+$') Then $vIdx = Number($vIdx)
             If Not IsNumber($vIdx) Or Int($vIdx) <> $vIdx Then Return SetError(3, 0, -1)
             If $vIdx < 0 Or $vIdx > $iLast Then Return SetError(5, 0, -1)
             $aMark[$vIdx] = 1
@@ -260,28 +293,32 @@ Self-test output, x86 and x64 (`Au3Check -d`: 0 error, 0 warning; exit `0`):
 case 1: n=5 -> 10,12,13,14,15
 case 2: n=5 -> 10,12,13,14,15
 case 3: n=4 -> 10,12,14,15
-case 4: n=3 -> 1,缾,4
-case 5: n=3 -> a,1	缾,2	d,4
+case 4: n=3 -> 1,<U+FAB1>,4
+case 5: n=3 -> a,1	<U+FAB1>,2	d,4
 case 6: n=22 -> 0,1,2,3,4,6,7,8,9,10,12,14,15,16,17,18,19,20,21,22,23,24
 case 7: n=-1 @error=3
 case 8: n=-1 @error=5
 case 9: n=-1 @error=4
+case 10: n=5 @error=0 -> 10,12,13,14,15
+case 11: n=-1 @error=4
+case 12: n=-1 @error=5
 PASS
 ```
 
-`10,12,13,14,15` despite `"1;1"` in both input forms. `1,缾,4` and `a,1 / 缾,2 / d,4` with only the intended row removed. The glyph that betrayed us is now a witness for the defence.
+`10,12,13,14,15` despite `"1;1"` in both input forms. `1,<U+FAB1>,4` and `a,1 / <U+FAB1>,2 / d,4` with only the intended row removed. Two deliberate differences from the official UDF: a reversed range returns `@error = 5` instead of deleting index 0, and an unsorted out-of-bounds index returns `@error = 5` instead of crashing. Numeric strings are also accepted in the array form (e.g. from `StringSplit`).
 
 ---
 
 ## Verification ledger
 
-Every number and every line of output in this article comes from one of the four companion scripts. All four are pure ASCII, English comments and English console output, `Opt('MustDeclareVars', 1)`, standard includes only.
+Every number and every line of output in this article comes from one of the five companion scripts. All five are pure ASCII, English comments and English console output, `Opt('MustDeclareVars', 1)`, standard includes only.
 
 | Script | Au3Check `-d` | x86 | x64 | Role |
 |---|---|---|---|---|
 | `Report_ArrayDelete.au3` | 0 error, 0 warning | exit `2` (2 bugs) | exit `2` (2 bugs) | Minimal reproduction |
 | `Verify_ExtraCases.au3` | 0 error, 0 warning | `PASS`, exit `0` | `PASS`, exit `0` | Array form, unsorted range, 2D, help example |
-| `ArrayDeleteEx.au3` | 0 error, 0 warning | `PASS`, exit `0` | `PASS`, exit `0` | Complete replacement + self-test |
+| `Probe_OfficialBugs.au3` | 0 error, 0 warning | pass 3 confirmed; pass 4 blocking dialog | same | Bugs 3 and 4 |
+| `ArrayDeleteEx.au3` | 0 error, 0 warning | `PASS`, exit `0` | `PASS`, exit `0` | Complete replacement + 12-case self-test |
 | `Measure_SQLiteImpact.au3` | 0 error, 0 warning | `PASS`, exit `0` | `PASS`, exit `0` | Impact measurement on `SQLite.au3` |
 
 ### Functions and sources verified
@@ -306,7 +343,7 @@ Every number and every line of output in this article comes from one of the four
 
 - `_ArrayDeleteEx` matches the documented contract of `_ArrayDelete`, including the array form where `[0]` is a count (so the official example `[3,5,11,13]` deletes rows 5, 11, and 13, not row 3). It is an independent replacement, not a patch applied to the installed `Array.au3`.
 - No official include was modified. `IncludeX` is byte-identical to the installed AutoIt 3.3.18 includes; fixes for `WinAPIMem.au3` and `WinAPISys.au3` live in a separate submission package, while `_ArrayDelete` is documented here by reproduction only.
-- Real SQLite handle testing ran on **x86 only** (`sqlite3.dll` 3.42.0); x64 lacks `sqlite3_x64.dll` on this machine, so section 1 of `Measure_SQLiteImpact.au3` is skipped there. The analysis of the two bugs does not depend on the DLL architecture.
+- Real SQLite handle testing ran on **x86 only** (`sqlite3.dll` 3.42.0); x64 lacks `sqlite3_x64.dll` on this machine, so section 1 of `Measure_SQLiteImpact.au3` is skipped there. The analysis of the four bugs does not depend on the DLL architecture.
 - Other builds of AutoIt and other Windows versions were not tested.
 
 ---

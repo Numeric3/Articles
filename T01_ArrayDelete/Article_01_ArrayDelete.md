@@ -7,7 +7,7 @@
 | **Author** | Numeric1 (Kalilou Sagnon) |
 | **Audited build** | AutoIt 3.3.18.0, x86 and x64, Windows 10.0.19045 |
 | **Reference files** | `Array.au3` (lines 398-480), `SQLite.au3` (lines 5, 31-32, 764, 783, 1024-1031), `AutoIt.chm` -> `_ArrayDelete.htm` |
-| **Companion scripts** | `Report_ArrayDelete.au3`, `Verify_ExtraCases.au3`, `ArrayDeleteByIndex.au3`, `Measure_SQLiteImpact.au3` |
+| **Companion scripts** | `Report_ArrayDelete.au3`, `Verify_ExtraCases.au3`, `ArrayDeleteEx.au3`, `Measure_SQLiteImpact.au3` |
 | **Result** | 2 confirmed bugs, 1 documentation/example contradiction, 0 measured impact on `SQLite.au3` |
 
 ---
@@ -185,14 +185,14 @@ One extra check, to avoid a false positive: `If $iElement > 0` at line 1030 is *
 
 ---
 
-## The fix: `_ArrayDeleteByIndex`
+## The fix: `_ArrayDeleteEx`
 
-The repair fits one idea: **never write into the data**. Keep a parallel flag array; marking the same row twice is idempotent, and no user value can ever be confused with a marker. `_ArrayDeleteByIndex(ByRef $aArray, $vRange)` is a complete replacement: 1D and 2D, both documented `$vRange` forms, the same `@error` contract 1..5, and the documented array form where `[0]` is the count.
+The repair fits one idea: **never write into the data**. Keep a parallel flag array; marking the same row twice is idempotent, and no user value can ever be confused with a marker. `_ArrayDeleteEx(ByRef $aArray, $vRange)` is a complete replacement: 1D and 2D, both documented `$vRange` forms, the same `@error` contract 1..5, and the documented array form where `[0]` is the count.
 
-The core of `ArrayDeleteByIndex.au3`:
+The core of `ArrayDeleteEx.au3`:
 
 ```autoit
-Func _ArrayDeleteByIndex(ByRef $aArray, $vRange)
+Func _ArrayDeleteEx(ByRef $aArray, $vRange)
     If Not IsArray($aArray) Then Return SetError(1, 0, -1)
     Local $iDims = UBound($aArray, 0)
     If $iDims > 2 Then Return SetError(2, 0, -1)
@@ -251,7 +251,7 @@ Func _ArrayDeleteByIndex(ByRef $aArray, $vRange)
         ReDim $aArray[$iKept][$iCols]
     EndIf
     Return $iKept
-EndFunc   ;==>_ArrayDeleteByIndex
+EndFunc   ;==>_ArrayDeleteEx
 ```
 
 Self-test output, x86 and x64 (`Au3Check -d`: 0 error, 0 warning; exit `0`):
@@ -281,7 +281,7 @@ Every number and every line of output in this article comes from one of the four
 |---|---|---|---|---|
 | `Report_ArrayDelete.au3` | 0 error, 0 warning | exit `2` (2 bugs) | exit `2` (2 bugs) | Minimal reproduction |
 | `Verify_ExtraCases.au3` | 0 error, 0 warning | `PASS`, exit `0` | `PASS`, exit `0` | Array form, unsorted range, 2D, help example |
-| `ArrayDeleteByIndex.au3` | 0 error, 0 warning | `PASS`, exit `0` | `PASS`, exit `0` | Complete replacement + self-test |
+| `ArrayDeleteEx.au3` | 0 error, 0 warning | `PASS`, exit `0` | `PASS`, exit `0` | Complete replacement + self-test |
 | `Measure_SQLiteImpact.au3` | 0 error, 0 warning | `PASS`, exit `0` | `PASS`, exit `0` | Impact measurement on `SQLite.au3` |
 
 ### Functions and sources verified
@@ -304,7 +304,7 @@ Every number and every line of output in this article comes from one of the four
 
 ## Limits and non-verified points
 
-- `_ArrayDeleteByIndex` matches the documented contract of `_ArrayDelete`, including the array form where `[0]` is a count (so the official example `[3,5,11,13]` deletes rows 5, 11, and 13, not row 3). It is an independent replacement, not a patch applied to the installed `Array.au3`.
+- `_ArrayDeleteEx` matches the documented contract of `_ArrayDelete`, including the array form where `[0]` is a count (so the official example `[3,5,11,13]` deletes rows 5, 11, and 13, not row 3). It is an independent replacement, not a patch applied to the installed `Array.au3`.
 - No official include was modified. `IncludeX` is byte-identical to the installed AutoIt 3.3.18 includes; fixes for `WinAPIMem.au3` and `WinAPISys.au3` live in a separate submission package, while `_ArrayDelete` is documented here by reproduction only.
 - Real SQLite handle testing ran on **x86 only** (`sqlite3.dll` 3.42.0); x64 lacks `sqlite3_x64.dll` on this machine, so section 1 of `Measure_SQLiteImpact.au3` is skipped there. The analysis of the two bugs does not depend on the DLL architecture.
 - Other builds of AutoIt and other Windows versions were not tested.

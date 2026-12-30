@@ -1,25 +1,25 @@
 ;============================================================================
-; ArrayDeleteByIndex.au3 - drop-in replacement for _ArrayDelete that never
+; ArrayDeleteEx.au3 - drop-in replacement for _ArrayDelete that never
 ; writes a sentinel into user data.
 ;
 ; Supports 1D and 2D arrays, both documented $vRange forms (range string and
 ; 1D array with the count in [0]), duplicates in any order, and the @error
 ; contract of the official _ArrayDelete (1..5).
 ;
-; Usage : AutoIt3.exe ArrayDeleteByIndex.au3   (runs the self-test)
+; Usage : AutoIt3.exe ArrayDeleteEx.au3   (runs the self-test)
 ; Author: Numeric1
 ;============================================================================
 Opt('MustDeclareVars', 1)
 #include <Array.au3>
 
 ;============================================================================
-; _ArrayDeleteByIndex
+; _ArrayDeleteEx
 ;   Deletes the rows described by $vRange from $aArray without using a sentinel
 ;   value inside the data. A parallel flag array marks rows; duplicates are
 ;   idempotent and ReDim uses the real number of kept rows.
 ;   Returns the new size, or -1 with @error = 1..5 (same codes as _ArrayDelete).
 ;============================================================================
-Func _ArrayDeleteByIndex(ByRef $aArray, $vRange)
+Func _ArrayDeleteEx(ByRef $aArray, $vRange)
 	If Not IsArray($aArray) Then Return SetError(1, 0, -1)
 	Local $iDims = UBound($aArray, 0)
 	If $iDims > 2 Then Return SetError(2, 0, -1)
@@ -78,39 +78,39 @@ Func _ArrayDeleteByIndex(ByRef $aArray, $vRange)
 		ReDim $aArray[$iKept][$iCols]
 	EndIf
 	Return $iKept
-EndFunc   ;==>_ArrayDeleteByIndex
+EndFunc   ;==>_ArrayDeleteEx
 
 ;--- Self-test ----------------------------------------------------------------
 Local $bPassed = True
 
 ; Bug 1: duplicate index in a range string (official: 4 rows instead of 5)
 Local $a1[6] = [10, 11, 12, 13, 14, 15]
-Local $n = _ArrayDeleteByIndex($a1, '1;1')
+Local $n = _ArrayDeleteEx($a1, '1;1')
 ConsoleWrite('case 1: n=' & $n & ' -> ' & _ArrayToString($a1, ',') & @CRLF)
 If $n <> 5 Or _ArrayToString($a1, ',') <> '10,12,13,14,15' Then $bPassed = False
 
 ; Bug 1 (array form): [0] is the count, index 1 repeated
 Local $a2[6] = [10, 11, 12, 13, 14, 15]
 Local $aDel[3] = [2, 1, 1]
-$n = _ArrayDeleteByIndex($a2, $aDel)
+$n = _ArrayDeleteEx($a2, $aDel)
 ConsoleWrite('case 2: n=' & $n & ' -> ' & _ArrayToString($a2, ',') & @CRLF)
 If $n <> 5 Or _ArrayToString($a2, ',') <> '10,12,13,14,15' Then $bPassed = False
 
 ; Bug 1 (unsorted string)
 Local $a3[6] = [10, 11, 12, 13, 14, 15]
-$n = _ArrayDeleteByIndex($a3, '3;1;1')
+$n = _ArrayDeleteEx($a3, '3;1;1')
 ConsoleWrite('case 3: n=' & $n & ' -> ' & _ArrayToString($a3, ',') & @CRLF)
 If $n <> 4 Or _ArrayToString($a3, ',') <> '10,12,14,15' Then $bPassed = False
 
 ; Bug 2: data equal to the official sentinel U+FAB1 (1D)
 Local $a4[4] = [1, ChrW(0xFAB1), 3, 4]
-$n = _ArrayDeleteByIndex($a4, '2')
+$n = _ArrayDeleteEx($a4, '2')
 ConsoleWrite('case 4: n=' & $n & ' -> ' & _ArrayToString($a4, ',') & @CRLF)
 If $n <> 3 Or $a4[1] <> ChrW(0xFAB1) Then $bPassed = False
 
 ; Bug 2: data equal to the official sentinel in column 0 of a 2D array
 Local $a5[4][2] = [['a', 1], [ChrW(0xFAB1), 2], ['c', 3], ['d', 4]]
-$n = _ArrayDeleteByIndex($a5, '2')
+$n = _ArrayDeleteEx($a5, '2')
 ConsoleWrite('case 5: n=' & $n & ' -> ' & _ArrayToString($a5, ',', 0, -1, @TAB) & @CRLF)
 If $n <> 3 Or $a5[0][0] <> 'a' Or $a5[1][0] <> ChrW(0xFAB1) Or $a5[2][0] <> 'd' Then $bPassed = False
 
@@ -120,22 +120,22 @@ For $i = 0 To 24
 	$a6[$i] = $i
 Next
 Local $aDoc[4] = [3, 5, 11, 13]
-$n = _ArrayDeleteByIndex($a6, $aDoc)
+$n = _ArrayDeleteEx($a6, $aDoc)
 ConsoleWrite('case 6: n=' & $n & ' -> ' & _ArrayToString($a6, ',') & @CRLF)
 If $n <> 22 Or StringInStr(',' & _ArrayToString($a6, ',') & ',', ',3,') = 0 Then $bPassed = False
 
 ; Error contract
 Local $a7[3] = [7, 8, 9], $iErr
-$n = _ArrayDeleteByIndex($a7, 'abc')
+$n = _ArrayDeleteEx($a7, 'abc')
 $iErr = @error
 ConsoleWrite('case 7: n=' & $n & ' @error=' & $iErr & @CRLF)
 If $n <> -1 Or $iErr <> 3 Then $bPassed = False
-$n = _ArrayDeleteByIndex($a7, '9')
+$n = _ArrayDeleteEx($a7, '9')
 $iErr = @error
 ConsoleWrite('case 8: n=' & $n & ' @error=' & $iErr & @CRLF)
 If $n <> -1 Or $iErr <> 5 Then $bPassed = False
 Local $a8[1]
-$n = _ArrayDeleteByIndex($a8, $a8)
+$n = _ArrayDeleteEx($a8, $a8)
 $iErr = @error
 ConsoleWrite('case 9: n=' & $n & ' @error=' & $iErr & @CRLF)
 If $n <> -1 Or $iErr <> 4 Then $bPassed = False

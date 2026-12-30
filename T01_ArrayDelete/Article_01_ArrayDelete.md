@@ -7,7 +7,7 @@
 | **Author** | Numeric1 (Kalilou Sagnon) |
 | **Audited build** | AutoIt 3.3.18.0, x86 and x64, Windows 10.0.19045 |
 | **Reference files** | `Array.au3` (lines 398-480), `SQLite.au3` (lines 5, 31-32, 764, 783, 1024-1031), `AutoIt.chm` -> `_ArrayDelete.htm` |
-| **Companion scripts** | `Report_ArrayDelete.au3`, `Verify_ExtraCases.au3`, `ArrayDelete_Safe1D.au3`, `Measure_SQLiteImpact.au3` |
+| **Companion scripts** | `Report_ArrayDelete.au3`, `Verify_ExtraCases.au3`, `ArrayDeleteByIndex.au3`, `Measure_SQLiteImpact.au3` |
 | **Result** | 2 confirmed bugs, 1 documentation/example contradiction, 0 measured impact on `SQLite.au3` |
 
 ---
@@ -185,55 +185,91 @@ One extra check, to avoid a false positive: `If $iElement > 0` at line 1030 is *
 
 ---
 
-## The fix: one flag per row
+## The fix: `_ArrayDeleteByIndex`
 
-The repair fits one idea: **never write into the data**. Keep a parallel flag array; marking the same row twice is idempotent, and no user value can ever be confused with a marker.
+The repair fits one idea: **never write into the data**. Keep a parallel flag array; marking the same row twice is idempotent, and no user value can ever be confused with a marker. `_ArrayDeleteByIndex(ByRef $aArray, $vRange)` is a complete replacement: 1D and 2D, both documented `$vRange` forms, the same `@error` contract 1..5, and the documented array form where `[0]` is the count.
+
+The core of `ArrayDeleteByIndex.au3`:
 
 ```autoit
-; ArrayDelete_Safe1D.au3 (function only)
-Func _ArrayDelete_Safe1D(ByRef $aArray, $sRange)
+Func _ArrayDeleteByIndex(ByRef $aArray, $vRange)
     If Not IsArray($aArray) Then Return SetError(1, 0, -1)
-    Local $iLast = UBound($aArray) - 1
-    If $iLast < 0 Then Return 0
+    Local $iDims = UBound($aArray, 0)
+    If $iDims > 2 Then Return SetError(2, 0, -1)
+    Local $n = UBound($aArray), $iCols = ($iDims = 2) ? UBound($aArray, 2) : 0
+    Local $iLast = $n - 1
+    Local $aMark[$n] ; one flag per row: user data is never modified
 
-    Local $aMark[UBound($aArray)] ; one flag per row, data stays untouched
-    Local $aParts = StringSplit(StringStripWS($sRange, 8), ';')
-    Local $aBounds, $iFrom, $iTo, $i
-    For $p = 1 To $aParts[0]
-        If Not StringRegExp($aParts[$p], '^\d+(-\d+)?$') Then Return SetError(3, 0, -1)
-        $aBounds = StringSplit($aParts[$p], '-')
-        $iFrom = Number($aBounds[1])
-        $iTo = ($aBounds[0] = 2) ? Number($aBounds[2]) : $iFrom
-        If $iFrom < 0 Or $iTo > $iLast Or $iTo < $iFrom Then Return SetError(5, 0, -1)
-        For $i = $iFrom To $iTo
-            $aMark[$i] = 1 ; marking twice counts as one deletion
+    ;--- Expand $vRange into the flag array ------------------------------------
+    If IsArray($vRange) Then
+        If UBound($vRange, 0) <> 1 Or UBound($vRange) < 2 Then Return SetError(4, 0, -1)
+        Local $vIdx
+        For $k = 1 To $vRange[0]
+            $vIdx = $vRange[$k]
+            If Not IsNumber($vIdx) Or Int($vIdx) <> $vIdx Then Return SetError(3, 0, -1)
+            If $vIdx < 0 Or $vIdx > $iLast Then Return SetError(5, 0, -1)
+            $aMark[$vIdx] = 1
         Next
-    Next
+    Else
+        Local $sRange = StringStripWS(String($vRange), 8)
+        If $sRange = '' Then Return SetError(3, 0, -1)
+        Local $aParts = StringSplit($sRange, ';')
+        Local $aBounds, $iFrom, $iTo, $i
+        For $p = 1 To $aParts[0]
+            If Not StringRegExp($aParts[$p], '^\d+(-\d+)?$') Then Return SetError(3, 0, -1)
+            $aBounds = StringSplit($aParts[$p], '-')
+            $iFrom = Number($aBounds[1])
+            $iTo = ($aBounds[0] = 2) ? Number($aBounds[2]) : $iFrom
+            If $iFrom < 0 Or $iTo > $iLast Or $iTo < $iFrom Then Return SetError(5, 0, -1)
+            For $i = $iFrom To $iTo
+                $aMark[$i] = 1 ; marking twice counts as one deletion
+            Next
+        Next
+    EndIf
 
-    Local $iKept = 0
-    For $i = 0 To $iLast
-        If $aMark[$i] = 0 Then
-            If $i <> $iKept Then $aArray[$iKept] = $aArray[$i]
-            $iKept += 1
-        EndIf
-    Next
-    ReDim $aArray[$iKept] ; cut on the real number of kept rows
+    ;--- Compact once, then cut on the real number of kept rows ----------------
+    Local $iKept = 0, $c
+    If $iDims = 1 Then
+        For $i = 0 To $iLast
+            If $aMark[$i] = 0 Then
+                If $i <> $iKept Then $aArray[$iKept] = $aArray[$i]
+                $iKept += 1
+            EndIf
+        Next
+        ReDim $aArray[$iKept]
+    Else
+        For $i = 0 To $iLast
+            If $aMark[$i] = 0 Then
+                If $i <> $iKept Then
+                    For $c = 0 To $iCols - 1
+                        $aArray[$iKept][$c] = $aArray[$i][$c]
+                    Next
+                EndIf
+                $iKept += 1
+            EndIf
+        Next
+        ReDim $aArray[$iKept][$iCols]
+    EndIf
     Return $iKept
-EndFunc   ;==>_ArrayDelete_Safe1D
+EndFunc   ;==>_ArrayDeleteByIndex
 ```
 
 Self-test output, x86 and x64 (`Au3Check -d`: 0 error, 0 warning; exit `0`):
 
 ```text
 case 1: n=5 -> 10,12,13,14,15
-case 2: n=3 -> 1,缾,4
-case 3: n=3 -> 10,14,15
-case 4: n=-1 @error=3
-case 5: n=-1 @error=5
+case 2: n=5 -> 10,12,13,14,15
+case 3: n=4 -> 10,12,14,15
+case 4: n=3 -> 1,缾,4
+case 5: n=3 -> a,1	缾,2	d,4
+case 6: n=22 -> 0,1,2,3,4,6,7,8,9,10,12,14,15,16,17,18,19,20,21,22,23,24
+case 7: n=-1 @error=3
+case 8: n=-1 @error=5
+case 9: n=-1 @error=4
 PASS
 ```
 
-`10,12,13,14,15` despite `"1;1"`. `1,缾,4` with only `3` removed. The glyph that betrayed us is now a witness for the defence.
+`10,12,13,14,15` despite `"1;1"` in both input forms. `1,缾,4` and `a,1 / 缾,2 / d,4` with only the intended row removed. The glyph that betrayed us is now a witness for the defence.
 
 ---
 
@@ -245,7 +281,7 @@ Every number and every line of output in this article comes from one of the four
 |---|---|---|---|---|
 | `Report_ArrayDelete.au3` | 0 error, 0 warning | exit `2` (2 bugs) | exit `2` (2 bugs) | Minimal reproduction |
 | `Verify_ExtraCases.au3` | 0 error, 0 warning | `PASS`, exit `0` | `PASS`, exit `0` | Array form, unsorted range, 2D, help example |
-| `ArrayDelete_Safe1D.au3` | 0 error, 0 warning | `PASS`, exit `0` | `PASS`, exit `0` | Corrected principle + self-test |
+| `ArrayDeleteByIndex.au3` | 0 error, 0 warning | `PASS`, exit `0` | `PASS`, exit `0` | Complete replacement + self-test |
 | `Measure_SQLiteImpact.au3` | 0 error, 0 warning | `PASS`, exit `0` | `PASS`, exit `0` | Impact measurement on `SQLite.au3` |
 
 ### Functions and sources verified
@@ -268,7 +304,7 @@ Every number and every line of output in this article comes from one of the four
 
 ## Limits and non-verified points
 
-- `_ArrayDelete_Safe1D` demonstrates the **principle** for 1D arrays with a range string. It is not a drop-in replacement for the official UDF: no 2D support, no 1D-array `$vRange` form.
+- `_ArrayDeleteByIndex` matches the documented contract of `_ArrayDelete`, including the array form where `[0]` is a count (so the official example `[3,5,11,13]` deletes rows 5, 11, and 13, not row 3). It is an independent replacement, not a patch applied to the installed `Array.au3`.
 - No official include was modified. `IncludeX` is byte-identical to the installed AutoIt 3.3.18 includes; fixes for `WinAPIMem.au3` and `WinAPISys.au3` live in a separate submission package, while `_ArrayDelete` is documented here by reproduction only.
 - Real SQLite handle testing ran on **x86 only** (`sqlite3.dll` 3.42.0); x64 lacks `sqlite3_x64.dll` on this machine, so section 1 of `Measure_SQLiteImpact.au3` is skipped there. The analysis of the two bugs does not depend on the DLL architecture.
 - Other builds of AutoIt and other Windows versions were not tested.

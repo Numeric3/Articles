@@ -7,8 +7,8 @@
 | **Author** | Numeric1 (Kalilou Sagnon) |
 | **Audited build** | AutoIt 3.3.18.0 (latest stable, released 7 September 2025), x86 and x64, Windows 10.0.19045 |
 | **Reference files** | `Array.au3` (lines 398-480), `SQLite.au3` (lines 5, 31-32, 764, 783, 1024-1031), `AutoIt.chm` -> `_ArrayDelete.htm` |
-| **Companion scripts** | `Report_ArrayDelete.au3`, `Verify_ExtraCases.au3`, `Probe_OfficialBugs.au3`, `ArrayDeleteEx.au3`, `Measure_SQLiteImpact.au3`, `Verify_BitmaskPath.au3`, `Bench_Hybrid.au3`, `BitmaskStudy/` |
-| **Result** | 4 confirmed bugs, 1 misleading help example, 0 measured impact on `SQLite.au3`; hybrid flag/bitmask replacement verified x86 + x64 |
+| **Companion scripts** | `Report_ArrayDelete.au3`, `Verify_ExtraCases.au3`, `Probe_OfficialBugs.au3`, `ArrayDeleteEx.au3`, `Measure_SQLiteImpact.au3`, `Verify_BitmaskPath.au3`, `Bench_Hybrid.au3`, `BitmaskStudy/`, `ArrayDeleteEx_v2.au3`, `Test_v2_Model.au3`, `Test_v2_Differential.au3`, `Test_v2_Selftest.au3` |
+| **Result** | 4 confirmed bugs, 1 misleading help example, 0 measured impact on `SQLite.au3`; hybrid flag/bitmask replacement verified x86 + x64; autonomous v2 follow-up verified by model, differential, and self-test suites |
 
 *Notation: `<U+FAB1>` in console output denotes the single character `ChrW(0xFAB1)`. It is written in ASCII here because some forums and editors replace the Private Use Area glyph with an unrelated character.*
 
@@ -428,6 +428,33 @@ The threshold is a policy choice, not a correctness limit; both paths implement 
 
 ---
 
+## Autonomous v2 follow-up
+
+The published `ArrayDeleteEx.au3` remains the hybrid flag/bitmask replacement described above. `ArrayDeleteEx_v2.au3` is a separate autonomous follow-up, not a patch applied to `Array.au3` and not a replacement for the published hybrid.
+
+The v2 dispatcher adds four design changes:
+
+- validates the complete input before allocation or range expansion;
+- takes zero-allocation fast paths for one scalar index and tail deletion;
+- merges range-string parts and compacts by merged runs without a marker structure;
+- uses a native uint-word array at `n <= 2,000,000` and a `DllStruct` uint32 bitmask above that size, with word-shift `gapCopy` compaction for index arrays.
+
+The v2 validation contract also rejects a malformed array-form count in `[0]`, including text and floating-point values, while accepting a Double with an integer value and a numeric string. The 1D/2D data array is never used as marker storage.
+
+The v2 follow-up is checked by three companion suites:
+
+| Suite | Volume | x86 | x64 |
+|---|---:|---:|---:|
+| `Test_v2_Model.au3` | 1,274 model cases | exit 0 | exit 0 |
+| `Test_v2_Differential.au3` | 16,345 exhaustive range masks + 701 differential cases | exit 0 | exit 0 |
+| `Test_v2_Selftest.au3` | 25 published cases + threshold case at 2,000,001 rows | `PASS`, exit 0 | `PASS`, exit 0 |
+
+The model suite compares the v2 result and `@error` against an independent keep-set model. The differential suite compares the production bitmask helper against the historical flag helper and checks all `(from, to)` range masks over 9 sizes from 1 to 130 rows. The self-test covers the published bugs, 1D/2D sentinel collisions, array-form counts, reversed ranges, malformed inputs, and the public threshold dispatch.
+
+The v2 follow-up is intentionally separate from the published hybrid because it changes dispatch and validation semantics beyond the published file. It is an autonomous drop-in candidate for further study, not a claim that the official `Array.au3` has been patched.
+
+---
+
 ## Verification ledger
 
 Every number and every line of output in this article comes from the companion scripts. All are pure ASCII, English comments and English console output, `Opt('MustDeclareVars', 1)`, standard includes only.
@@ -442,6 +469,10 @@ Every number and every line of output in this article comes from the companion s
 | `Verify_BitmaskPath.au3` | 0 error, 0 warning | `PASS`, exit `0` | `PASS`, exit `0` | Differential + exhaustive bitmask-path tests |
 | `Bench_Hybrid.au3` | 0 error, 0 warning | runs recorded, exit `0` | runs recorded, exit `0` | Whole-function timing of both production paths |
 | `BitmaskStudy/*.au3` (10 scripts) | 0 error, 0 warning each | executed, results in follow-up | executed, results in follow-up | Memory, semantics, marking, compaction, 1 M/5 M/2D benchmarks |
+| `ArrayDeleteEx_v2.au3` | 0 error, 0 warning | included by all v2 suites | included by all v2 suites | Autonomous v2 drop-in candidate |
+| `Test_v2_Model.au3` | 0 error, 0 warning | 1,274 cases, exit 0 | 1,274 cases, exit 0 | Independent model comparison |
+| `Test_v2_Differential.au3` | 0 error, 0 warning | 16,345 masks + 701 cases, exit 0 | 16,345 masks + 701 cases, exit 0 | Historical flag vs v2 bitmask |
+| `Test_v2_Selftest.au3` | 0 error, 0 warning | `PASS`, exit 0 | `PASS`, exit 0 | 25 cases + 2,000,001-row threshold |
 
 ### Functions and sources verified
 
